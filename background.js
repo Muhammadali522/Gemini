@@ -37,8 +37,8 @@ const GEMINI_PRIORITY_CHAIN = [
 
 // Модели Groq Console (мультимодальные для скриншотов и текстовые)
 const GROQ_VISION_MODELS = [
-    { id: "meta-llama/llama-4-scout-17b-16e-instruct", shortName: "Groq Llama4 Vision" },
-    { id: "meta-llama/llama-4-maverick-17b-128e-instruct", shortName: "Groq Maverick" }
+    { id: "qwen/qwen3.8-27b", shortName: "Groq Qwen 3.8" },
+    { id: "meta-models/muse-spark-open", shortName: "Groq Muse" }
 ];
 
 const GROQ_TEXT_MODELS = [
@@ -182,7 +182,7 @@ async function executeGeminiCall(modelName, apiKey, prompt, imageBase64, isImage
 
 // ==================== ЗАПРОС К GROQ CONSOLE API ====================
 async function executeGroqCall(modelId, groqApiKey, prompt, imageBase64) {
-    const timeoutMs = imageBase64 ? 15000 : 12000;
+    const timeoutMs = imageBase64 ? 24000 : 18000;
     const controller = new AbortController();
     const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -200,7 +200,7 @@ async function executeGroqCall(modelId, groqApiKey, prompt, imageBase64) {
             { role: "user", content: userContent }
         ],
         temperature: 0.2,
-        max_tokens: 2048
+        max_completion_tokens: 4096
     });
 
     try {
@@ -214,7 +214,7 @@ async function executeGroqCall(modelId, groqApiKey, prompt, imageBase64) {
             signal: controller.signal
         });
 
-        clearTimeout(timeoutTimer);
+
 
         if (!response.ok) {
             const status = response.status;
@@ -229,6 +229,7 @@ async function executeGroqCall(modelId, groqApiKey, prompt, imageBase64) {
         }
 
         const data = await response.json();
+        clearTimeout(timeoutTimer);
         const text = data?.choices?.[0]?.message?.content?.trim();
         if (!text) {
             const emptyErr = new Error("Пустой ответ от Groq");
@@ -299,15 +300,41 @@ async function runGeminiChain(apiKeys, prompt, image) {
 }
 
 // ==================== ЗАПУСК ЦЕПОЧКИ GROQ ====================
-async function runGroqChain(groqKey, prompt, image) {
+async function prepareGroqImage(image) {
+    if (!/^data:image\/jpeg;base64,/.test(image)) throw new Error("Некорректный снимок");
+    if (image.length <= 3500000) return image;
+    const bitmap = await createImageBitmap(await (await fetch(image)).blob());
+    try {
+        for (const limit of [2560, 1920, 1440]) {
+            const scale = Math.min(1, limit / Math.max(bitmap.width, bitmap.height));
+            const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
+            canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.84 });
+            if (blob.size > 2500000) continue;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            let raw = '';
+            for (let i = 0; i < bytes.length; i += 32768) raw += String.fromCharCode(...bytes.subarray(i, i + 32768));
+            return 'data:image/jpeg;base64,' + btoa(raw);
+        }
+        throw new Error("Снимок слишком большой");
+    } finally {
+        bitmap.close();
+    }
+}
+
+async function runGroqChain(groqKey, prompt, image, textPrompt, textOnly) {
     let lastError = null;
 
-    // 1. Если есть скриншот — пробуем Vision-модели Groq (они реально видят картинку)
-    if (image) {
+    let prepared;
+    if (image && !textOnly) {
+        try { prepared = await prepareGroqImage(image); }
+        catch (err) { lastError = err; }
+    }
+    if (prepared) {
         for (const vm of GROQ_VISION_MODELS) {
             try {
                 console.log(`[Groq Vision] Пробуем ${vm.id}`);
-                const answer = await executeGroqCall(vm.id, groqKey, prompt, image);
+                const answer = await executeGroqCall(vm.id, groqKey, prompt, prepared);
                 return {
                     success: true,
                     answer,
@@ -322,15 +349,9 @@ async function runGroqChain(groqKey, prompt, image) {
         }
     }
 
-    // 2. Текстовые модели Groq (если Vision не сработал — убираем требование смотреть картинку,
-    // чтобы GPT-OSS 120B решила задачу по выделенному тексту и контексту со страницы)
-    const textOnlyPrompt = image
-        ? prompt
-            .replace(/Проанализируй прикрепленный скриншот экрана и выделенный пользователем фрагмент\./g, 'Реши текстовое задание ниже.')
-            .replace(/1\.\s*Внимательно изучи ВЕСЬ скриншот:[^\n]+\n?/g, '')
-        : prompt;
-
-    for (const tm of GROQ_TEXT_MODELS) {
+    const textOnlyPrompt = image ? textPrompt : prompt;
+    if (!textOnlyPrompt) throw new Error("Нет изображения и текста. Выделите условие или введите вопрос.");
+    for (const tm of textOnly ? GROQ_TEXT_MODELS.slice(0, 1) : GROQ_TEXT_MODELS) {
         try {
             console.log(`[Groq Text] Пробуем ${tm.id}`);
             const answer = await executeGroqCall(tm.id, groqKey, textOnlyPrompt, null);
@@ -338,6 +359,7 @@ async function runGroqChain(groqKey, prompt, image) {
                 success: true,
                 answer,
                 model: tm.id,
+                withoutImage: Boolean(image),
                 modelDisplayName: tm.shortName
             };
         } catch (err) {
@@ -373,15 +395,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         (async () => {
             try {
-                // Режим 1: Только Groq
                 if (providerMode === "groq-only") {
                     if (!groqKey) throw new Error("Не указан API-ключ Groq (gsk_...) в настройках.");
-                    const res = await runGroqChain(groqKey, prompt, image);
+                    const res = await runGroqChain(groqKey, prompt, image, request.textPrompt, request.textOnly);
                     sendResponse(res);
                     return;
                 }
 
-                // Режим 2: Только Gemini
                 if (providerMode === "gemini-only") {
                     if (geminiKeys.length === 0) throw new Error("Не указан API-ключ Gemini в настройках.");
                     const res = await runGeminiChain(geminiKeys, prompt, image);
@@ -389,11 +409,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     return;
                 }
 
-                // Режим 3: Сначала Groq -> потом Gemini
                 if (providerMode === "groq-first") {
                     if (groqKey) {
                         try {
-                            const res = await runGroqChain(groqKey, prompt, image);
+                            const res = await runGroqChain(groqKey, prompt, image, request.textPrompt, request.textOnly);
                             sendResponse(res);
                             return;
                         } catch (groqErr) {
@@ -406,7 +425,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     return;
                 }
 
-                // Режим 4 (по умолчанию): Авто — сначала Gemini (умные), при 503/429 мгновенно Groq
                 if (geminiKeys.length > 0) {
                     try {
                         const res = await runGeminiChain(geminiKeys, prompt, image);
@@ -418,7 +436,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     }
                 }
 
-                const res = await runGroqChain(groqKey, prompt, image);
+                const res = await runGroqChain(groqKey, prompt, image, request.textPrompt, request.textOnly);
                 sendResponse(res);
             } catch (finalErr) {
                 sendResponse({
@@ -434,35 +452,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     if (request.action === "captureTab") {
-        const winId = (sender && sender.tab && sender.tab.windowId) ? sender.tab.windowId : null;
-        chrome.tabs.captureVisibleTab(winId, { format: "jpeg", quality: 82 }, (dataUrl) => {
-            if (chrome.runtime.lastError) {
-                if (winId !== null) {
-                    chrome.tabs.captureVisibleTab(null, { format: "jpeg", quality: 82 }, (dataUrlFallback) => {
-                        if (chrome.runtime.lastError || !dataUrlFallback) {
-                            sendResponse({
-                                error: true,
-                                message: "Не удалось сделать снимок экрана: " + (chrome.runtime.lastError?.message || "вкладка недоступна")
-                            });
-                        } else {
-                            sendResponse({ image: dataUrlFallback });
-                        }
-                    });
-                    return;
-                }
-                sendResponse({
-                    error: true,
-                    message: "Не удалось сделать снимок экрана: " + chrome.runtime.lastError.message
-                });
-            } else if (!dataUrl) {
-                sendResponse({
-                    error: true,
-                    message: "Снимок экрана пуст или не поддерживается на данной странице."
-                });
-            } else {
-                sendResponse({ image: dataUrl });
-            }
-        });
+        const { id, windowId } = sender.tab || {};
+        async function checkActive() {
+            if (!Number.isInteger(id) || !Number.isInteger(windowId)) throw new Error("Вкладка недоступна.");
+            const [active] = await chrome.tabs.query({ active: true, windowId });
+            if (active?.id !== id) throw new Error("Активная вкладка изменилась. Повторите запрос.");
+        }
+        (async () => {
+            await checkActive();
+            const image = await chrome.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 82 });
+            if (!image) throw new Error("Пустой снимок.");
+            await checkActive();
+            return { image };
+        })().then(sendResponse, err => sendResponse({
+            error: true, message: "Не удалось сделать снимок экрана: " + err.message
+        }));
         return true;
     }
 });

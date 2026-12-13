@@ -207,7 +207,7 @@ function renderMarkdown(md) {
 function ensureShadowRoot() {
     if (!shadowHost || !shadowHost.parentNode) {
         shadowHost = document.createElement('div');
-        shadowHost.id = 'ui-ext-' + Math.random().toString(36).substring(2, 9);
+        shadowHost.id = 'n' + Math.random().toString(36).substring(2, 10);
         shadowHost.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
         (document.documentElement || document.body).appendChild(shadowHost);
         closedShadowRoot = shadowHost.attachShadow({ mode: 'closed' });
@@ -275,7 +275,7 @@ function isPageBackgroundLight() {
     return true;
 }
 
-let activeBaseOpacity = 0.45;
+
 
 function applyPopupStealthStyle(popup, savedOpacity, themeSetting) {
     if (!popup) return;
@@ -285,11 +285,9 @@ function applyPopupStealthStyle(popup, savedOpacity, themeSetting) {
         isLight = isPageBackgroundLight();
     }
 
-    const num = typeof savedOpacity === 'number' ? savedOpacity : 35;
-    const clamped = Math.max(15, Math.min(95, num));
-    activeBaseOpacity = (clamped / 100);
-
-    popup.style.opacity = String(activeBaseOpacity);
+    const num = Number.isFinite(savedOpacity) ? savedOpacity : 1;
+    const activeBaseOpacity = Math.max(1, Math.min(85, num)) / 100;
+    popup.style.opacity = popup.matches(':hover') ? '0.8' : String(activeBaseOpacity);
 
     if (isLight) {
         popup.style.background = 'rgba(255, 255, 255, 0.72)';
@@ -304,7 +302,7 @@ function applyPopupStealthStyle(popup, savedOpacity, themeSetting) {
     }
 
     popup.onmouseenter = () => {
-        popup.style.opacity = String(Math.max(0.94, activeBaseOpacity));
+        popup.style.opacity = '0.8';
     };
     popup.onmouseleave = () => {
         popup.style.opacity = String(activeBaseOpacity);
@@ -442,7 +440,7 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
             line-height: 1.38;
             overflow: hidden;
             user-select: text;
-            opacity: 0.75;
+            opacity: 0.01;
             animation: geminiStealthEntrance 0.18s cubic-bezier(0.16, 1, 0.3, 1);
             transition: opacity 0.22s ease, transform 0.18s ease, background 0.22s ease;
         }
@@ -463,6 +461,14 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
             align-items: center;
             letter-spacing: 0.2px;
         }
+        .gemini-model-badge {
+            cursor: pointer;
+            font-family: inherit;
+            max-width: 145px;
+            min-width: 84px;
+            field-sizing: content;
+        }
+        .gemini-model-badge option { color: #222; background: white; font-size: 12px; }
         .gemini-model-badge {
             font-size: 8.5px;
             font-weight: 500;
@@ -606,9 +612,15 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
     titleSpan.className = 'gemini-title';
     titleSpan.innerText = 'Помощник';
 
-    const modelBadge = document.createElement('span');
-    modelBadge.className = 'gemini-model-badge';
-    modelBadge.innerText = '...';
+    const modelPicker = document.createElement('select');
+    modelPicker.title = 'Сменить модель и повторить запрос';
+    modelPicker.setAttribute('aria-label', modelPicker.title);
+    const modelBadge = new Option('...', '');
+    modelBadge.hidden = true;
+    modelPicker.add(modelBadge);
+    modelPicker.disabled = true;
+    modelPicker.className = 'gemini-model-badge';
+    modelBadge.text = '...';
 
     const closeBtn = document.createElement('button');
     closeBtn.className = 'gemini-close-btn';
@@ -620,7 +632,7 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
     };
 
     header.appendChild(titleSpan);
-    header.appendChild(modelBadge);
+    header.appendChild(modelPicker);
     header.appendChild(closeBtn);
     popup.appendChild(header);
 
@@ -682,6 +694,7 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
         styleEl.id = 'gemini-popup-styles';
         shadow.appendChild(styleEl);
     }
+    if (useAutoScreenshot) popup.style.visibility = 'hidden';
     shadow.appendChild(popup);
 
     adjustPopupPosition(popup, currentAnchorRect);
@@ -694,23 +707,55 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
             storedKeys.push(data.geminiApiKey);
         }
         const groqKey = (data.groqApiKey || '').trim();
-        const providerMode = data.providerMode || 'auto-hybrid';
+        let providerMode = data.providerMode || 'auto-hybrid';
+        let textOnly = false;
+        let lastRequest;
+        const context = currentOriginalContext === 'Задание со скриншота' ? '' : currentOriginalContext.trim();
+        for (const [label, value, enabled] of [
+            ['Gemini', 'gemini-only', storedKeys.length],
+            ['Groq · авто с фото', 'groq-only', groqKey],
+            ['Groq · 120B без фото', 'text', groqKey]
+        ]) {
+            const option = new Option(label, value);
+            option.disabled = !enabled;
+            modelPicker.add(option);
+        }
+        modelPicker.onchange = () => {
+            const choice = modelPicker.value;
+            modelPicker.selectedIndex = 0;
+            if (!choice || !lastRequest || popup !== currentPopup) return;
+            textOnly = choice === 'text';
+            providerMode = textOnly ? 'groq-only' : choice;
+            const { prompt, image, fallback, missed } = lastRequest;
+            executeAiRequest(prompt, image, ++currentRequestId, fallback, missed);
+        };
 
         applyPopupStealthStyle(popup, data.windowOpacity, data.theme);
 
         if (storedKeys.length === 0 && !groqKey) {
-            modelBadge.innerText = 'Ключ';
+            popup.style.visibility = '';
+            modelBadge.text = 'Ключ';
             responseContent.innerHTML = `<span style="opacity:0.85;">Укажите API-ключ Gemini или Groq в настройках.</span>`;
             return;
         }
 
-        function executeAiRequest(promptText, imageBase64, reqId, isScreenshot = false) {
+        function executeAiRequest(promptText, imageBase64, reqId, fallback, missed = false) {
             if (reqId !== currentRequestId || !currentPopup) return;
 
+            lastRequest = { prompt: promptText, image: imageBase64, fallback, missed };
+            modelPicker.disabled = false;
+            const isScreenshot = imageBase64 && !textOnly;
+            if (!isScreenshot && !fallback) {
+                modelBadge.text = 'Нет текста';
+                responseContent.textContent = 'Выделите условие, введите вопрос или повторите снимок.';
+                checkBtn.style.display = verificationArea.style.display = 'none';
+                adjustPopupPosition(popup, currentAnchorRect);
+                return;
+            }
             responseContent.innerHTML = `<span style="opacity: 0.7;">${isScreenshot ? 'Анализ скриншота...' : 'Поиск решения...'}</span>`;
             verificationArea.style.display = 'none';
             checkBtn.style.display = 'none';
-            modelBadge.innerText = '...';
+            modelBadge.text = '...';
             adjustPopupPosition(popup, currentAnchorRect);
 
             try {
@@ -721,34 +766,38 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
                         apiKey: storedKeys[0] || '',
                         groqApiKey: groqKey,
                         providerMode: providerMode,
-                        prompt: promptText,
-                        image: imageBase64
+                        prompt: isScreenshot ? promptText : fallback,
+                        textPrompt: fallback, textOnly,
+                        image: isScreenshot ? imageBase64 : null
                     },
                     (response) => {
                         if (chrome.runtime?.lastError) {
                             if (reqId === currentRequestId) {
-                                modelBadge.innerText = 'Ошибка';
+                                modelBadge.text = 'Ошибка';
                                 responseContent.innerHTML = `<span style="opacity:0.8; font-size:10.5px;">Обновите страницу (F5).</span>`;
                             }
                             return;
                         }
                         if (reqId !== currentRequestId || !currentPopup) return;
 
-                        if (response?.error) {
-                            modelBadge.innerText = 'Ошибка';
-                            responseContent.innerHTML = `<span style="opacity:0.8; font-size:10.5px;">${escapeHtml(response.message || 'Ошибка запроса')}</span>`;
+                        if (!response?.answer || response.error) {
+                            modelBadge.text = 'Ошибка';
+                            responseContent.innerHTML = `<span style="opacity:0.8; font-size:10.5px;">${escapeHtml(response?.message || 'Ошибка запроса')}</span>`;
                             adjustPopupPosition(popup, currentAnchorRect);
                         } else if (response?.answer) {
                             currentLastAnswer = response.answer;
                             if (response.modelDisplayName) {
-                                modelBadge.innerText = response.modelDisplayName.replace("Gemini ", "");
+                                modelBadge.text = response.modelDisplayName.replace("Gemini ", "");
                             } else if (response.model) {
-                                modelBadge.innerText = response.model.replace("gemini-", "");
+                                modelBadge.text = response.model.replace("gemini-", "");
                             } else {
-                                modelBadge.innerText = "OK";
+                                modelBadge.text = "OK";
                             }
 
                             responseContent.innerHTML = renderMarkdown(response.answer);
+                            if (response.withoutImage || missed || (textOnly && imageBase64)) {
+                                responseContent.insertAdjacentHTML('afterbegin', '<div style="font-size:10px;opacity:.75">Только по тексту · без фото</div>');
+                            }
                             checkBtn.style.display = 'inline-flex';
                             checkBtn.disabled = false;
                             checkBtn.innerText = 'Проверить';
@@ -757,7 +806,10 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
                         }
                     }
                 );
-            } catch (err) {}
+            } catch (err) {
+                modelBadge.text = 'Ошибка';
+                responseContent.textContent = 'Не удалось отправить запрос. Обновите страницу.';
+            }
         }
 
         let taskContext = selectedText;
@@ -765,9 +817,6 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
             taskContext = `${selectedText}\nКонтекст со страницы: "${currentOriginalContext}"`;
         }
 
-        // Усиленный промпт: объясняет модели, что на тестах вопрос может быть картинкой,
-        // а выделенный текст — это просто кнопка ("Далее", "Назад", номер вопроса),
-        // поэтому нужно НАЙТИ само задание на скриншоте и решить его!
         const buildPrompt = (withShot) => withShot
             ? `ВАЖНАЯ ОСОБЕННОСТЬ ТЕСТА:
 На этой странице стоит защита от выделения текста, и сам вопрос/задание размещён ВНУТРИ КАРТИНКИ (изображения) на скриншоте!
@@ -794,17 +843,18 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
 4. Ниже напиши 1-2 строки понятного решения.
 5. Строго БЕЗ эмодзи. Без $ и LaTeX, используй символы: ×, :, √, ², ³, °, ->.`;
 
-        // Даём 800 мс на захват скриншота экрана, чтобы вопрос-картинка гарантированно попал в запрос
+        const textTask = context ? buildPrompt(false) : '';
         if (useAutoScreenshot) {
             let started = false;
             const startOnce = (shot) => {
                 if (started || thisRequestId !== currentRequestId) return;
                 started = true;
+                popup.style.visibility = '';
                 currentLastScreenshot = shot;
-                executeAiRequest(buildPrompt(Boolean(shot)), shot, thisRequestId, Boolean(shot));
+                executeAiRequest(buildPrompt(Boolean(shot)), shot, thisRequestId, textTask, !shot);
             };
 
-            const fallbackTimer = setTimeout(() => startOnce(null), 800);
+            const fallbackTimer = setTimeout(() => startOnce(null), 5000);
 
             try {
                 chrome.runtime.sendMessage({ action: "captureTab" }, (res) => {
@@ -820,7 +870,7 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
                 startOnce(null);
             }
         } else {
-            executeAiRequest(buildPrompt(false), null, thisRequestId, false);
+            executeAiRequest(textTask, null, thisRequestId, textTask);
         }
 
         function handleUserSubmit() {
@@ -841,8 +891,8 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
             fullPrompt += `Вопрос пользователя: "${userQ}"\n`;
             fullPrompt += `Дай точный, понятный и краткий ответ без лишней воды и без LaTeX/$.`;
 
-            // Передаём также сохранённый скриншот, если вопрос касается картинки на экране
-            executeAiRequest(fullPrompt, currentLastScreenshot, nextReqId, Boolean(currentLastScreenshot));
+            const fallback = [context, currentLastAnswer && 'Предыдущий ответ: ' + currentLastAnswer, 'Вопрос: ' + userQ].filter(Boolean).join('\n');
+            executeAiRequest(fullPrompt, currentLastScreenshot, nextReqId, fallback);
 
             queryInput.value = '';
             sendBtn.disabled = false;
@@ -874,15 +924,16 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
                 setTimeout(() => {
                     try {
                         chrome.runtime.sendMessage({ action: "captureTab" }, (res) => {
-                            if (!currentPopup) return;
+                            if (currentPopup !== popup) return;
                             currentPopup.style.display = 'flex';
                             adjustPopupPosition(currentPopup, currentAnchorRect);
 
                             if (nextReqId !== currentRequestId) return;
 
+                            const fallback = [context, typedText].filter(Boolean).join('\n');
                             if (chrome.runtime?.lastError || res?.error || !res?.image) {
-                                responseContent.innerHTML = `<span style="opacity:0.8; font-size:10.5px;">${escapeHtml(res?.message || 'Снимок экрана не удался.')}</span>`;
-                                adjustPopupPosition(popup, currentAnchorRect);
+                                currentLastScreenshot = null;
+                                executeAiRequest(fallback, null, nextReqId, fallback, true);
                                 return;
                             }
 
@@ -897,7 +948,7 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
                             }
 
                             currentLastScreenshot = res.image;
-                            executeAiRequest(prompt, res.image, nextReqId, true);
+                            executeAiRequest(prompt, res.image, nextReqId, fallback);
                             queryInput.value = '';
                         });
                     } catch (err) {
@@ -924,6 +975,8 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
             body.scrollTop = body.scrollHeight;
             adjustPopupPosition(popup, currentAnchorRect);
 
+            const verifyText = 'Проверь ответ по тексту. Если условия недостаточно, укажи это.\n' +
+                [context, currentLastAnswer].filter(Boolean).join('\n');
             const verifyPrompt = `Проверь ответ к заданию на скриншоте (учитывай, что сам вопрос может быть внутри картинки на скриншоте).
 Выделенный ориентир: "${currentOriginalContext || 'Задание со скриншота'}".
 Проверяемый ответ: "${currentLastAnswer}".
@@ -941,12 +994,14 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
                         apiKey: storedKeys[0] || '',
                         groqApiKey: groqKey,
                         providerMode: providerMode,
-                        prompt: verifyPrompt,
-                        image: currentLastScreenshot,
+                        prompt: textOnly || !currentLastScreenshot ? verifyText : verifyPrompt,
+                        textOnly,
+                        textPrompt: verifyText,
+                        image: textOnly ? null : currentLastScreenshot,
                         isVerification: true
                     },
                     (res) => {
-                        if (chrome.runtime?.lastError) return;
+                        if (chrome.runtime?.lastError || !res) res = {error: true, message: 'Ошибка связи с расширением'};
                         if (checkReqId !== currentRequestId) return;
 
                         checkBtn.disabled = false;
@@ -980,9 +1035,16 @@ function createResponsePopup(selectedText, rect, surroundingContext = '', useAut
 if (typeof chrome !== 'undefined' && chrome?.storage?.onChanged?.addListener) {
     try {
         chrome.storage.onChanged.addListener((changes, area) => {
-            if (area === 'sync' && currentPopup) {
+            if (area !== 'sync') return;
+            if (changes.assistantEnabled?.newValue === false) {
+                clearTimeout(timeoutId);
+                removeCurrentButton();
+                closeCurrentPopup();
+                return;
+            }
+            if (currentPopup && (changes.theme || changes.windowOpacity)) {
                 safeGetStorageSync(['theme', 'windowOpacity'], (data) => {
-                    applyPopupStealthStyle(currentPopup, data.windowOpacity, data.theme);
+                    if (currentPopup) applyPopupStealthStyle(currentPopup, data.windowOpacity, data.theme);
                 });
             }
         });
@@ -1011,7 +1073,26 @@ document.addEventListener('pointerdown', (e) => {
     }
 }, true);
 
-// Быстрое скрытие ТОЛЬКО по Alt+Q
+// Быстрое скрытие по Alt+Q и запуск по скриншоту по Alt+A
+function triggerQuickScreenshotAssist() {
+    if (!isExtensionValid()) return;
+    safeGetStorageSync(['assistantEnabled', 'isEnabled'], (data) => {
+        const isAssistantActive = data.assistantEnabled !== undefined ? data.assistantEnabled : (data.isEnabled !== false);
+        if (!isAssistantActive) return;
+
+        const selection = window.getSelection();
+        const selectedText = selection ? selection.toString().trim() : '';
+        let rect = null;
+        try {
+            if (selection && selection.rangeCount > 0 && selectedText) {
+                rect = selection.getRangeAt(0).getBoundingClientRect();
+            }
+        } catch (err) {}
+
+        createResponsePopup(selectedText || 'Задание со скриншота', rect, '', true);
+    });
+}
+
 document.addEventListener('keydown', (e) => {
     if (e.altKey && (e.code === 'KeyQ' || e.key === 'q' || e.key === 'Q' || e.key === 'й' || e.key === 'Й')) {
         if (currentPopup) {
@@ -1019,13 +1100,19 @@ document.addEventListener('keydown', (e) => {
             closeCurrentPopup();
         }
         removeCurrentButton();
+    } else if (!e.repeat && e.altKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A' || e.key === 'ф' || e.key === 'Ф')) {
+        e.stopPropagation();
+        triggerQuickScreenshotAssist();
     }
 }, true);
 
 window.addEventListener('message', (e) => {
-    if (e.data && e.data.type === 'GEMINI_CLOSE_POPUP') {
+    if (e.source !== window || !e.data) return;
+    if (e.data.type === 'GEMINI_CLOSE_POPUP') {
         closeCurrentPopup();
         removeCurrentButton();
+    } else if (e.data.type === 'GEMINI_OPEN_ASSIST') {
+        triggerQuickScreenshotAssist();
     }
 });
 
@@ -1096,4 +1183,4 @@ document.addEventListener('mouseup', (e) => {
             } catch (err) {}
         }, 120);
     });
-});
+}, true);

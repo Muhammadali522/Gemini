@@ -4,43 +4,27 @@
 (function () {
     'use strict';
 
-    let isEnabled = true;
-
-    function syncState(active) {
-        isEnabled = active;
-        try {
-            window.postMessage({ type: 'GEMINI_BYPASS_UPDATE', enabled: active }, '*');
-        } catch (e) {}
+    // Оставляем обработку событий в MAIN, чтобы не блокировать события форм повторно.
+    let settings = {};
+    const keys = ['bypassEnabled', 'isEnabled'];
+    function syncState() {
+        const enabled = (settings.bypassEnabled ?? settings.isEnabled) !== false;
+        window.postMessage({ type: 'GEMINI_BYPASS_UPDATE', enabled }, '*');
     }
 
-    chrome.storage.sync.get(['bypassEnabled', 'isEnabled'], (data) => {
-        const active = data.bypassEnabled !== undefined ? data.bypassEnabled : (data.isEnabled !== false);
-        syncState(active);
-    });
-
-    chrome.storage.onChanged.addListener((changes) => {
-        if (changes.bypassEnabled || changes.isEnabled) {
-            const active = changes.bypassEnabled ? changes.bypassEnabled.newValue : changes.isEnabled?.newValue;
-            syncState(active !== false);
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'sync') return;
+        let changed = false;
+        for (const key of keys) {
+            if (!changes[key]) continue;
+            settings[key] = changes[key].newValue;
+            changed = true;
         }
+        if (changed) syncState();
     });
-
-    const events = [
-        'blur', 'focusout', 'focusin', 'visibilitychange',
-        'webkitvisibilitychange', 'fullscreenchange', 'webkitfullscreenchange',
-        'pagehide', 'freeze', 'resume'
-    ];
-
-    events.forEach(ev => {
-        window.addEventListener(ev, e => {
-            if (isEnabled) {
-                e.stopImmediatePropagation();
-            }
-        }, true);
-        document.addEventListener(ev, e => {
-            if (isEnabled) {
-                e.stopImmediatePropagation();
-            }
-        }, true);
+    chrome.storage.sync.get(keys, data => {
+        if (chrome.runtime.lastError) settings.bypassEnabled = false;
+        else settings = { ...data, ...settings };
+        syncState();
     });
 })();

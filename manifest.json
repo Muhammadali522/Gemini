@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Gemini Universal Quick Assist PRO",
-  "version": "5.1",
-  "description": "ИИ-помощник Gemini с умным обходом прокторинга и авто-переключением",
+  "name": "Gemini Quick Assist",
+  "version": "5.3",
+  "description": "ИИ-помощник Gemini",
   "permissions": [
     "storage",
     "activeTab",
@@ -24,7 +24,8 @@
         "bypass-main.js"
       ],
       "run_at": "document_start",
-      "world": "MAIN"
+      "world": "MAIN",
+      "all_frames": true
     },
     {
       "matches": [
@@ -33,7 +34,8 @@
       "js": [
         "bypass.js"
       ],
-      "run_at": "document_start"
+      "run_at": "document_start",
+      "all_frames": true
     },
     {
       "matches": [
@@ -42,7 +44,8 @@
       "js": [
         "content.js"
       ],
-      "run_at": "document_end"
+      "run_at": "document_end",
+      "all_frames": true
     }
   ],
   "action": {
