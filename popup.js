@@ -4,7 +4,7 @@ const bypassCheckbox = document.getElementById('bypass-active');
 const opacitySlider = document.getElementById('opacity-slider');
 const opacityVal = document.getElementById('opacity-val');
 const providerModeSelect = document.getElementById('provider-mode');
-const saveBtn = document.getElementById('save');
+const controls = document.querySelectorAll('input, select, button');
 
 const groqApiKeyInput = document.getElementById('groqApiKey');
 const apiKeyInput1 = document.getElementById('apiKey1');
@@ -22,18 +22,6 @@ function updateThemeUI(isLight) {
     }
 }
 
-if (opacitySlider && opacityVal) {
-    const handleOpacityChange = () => {
-        const val = parseInt(opacitySlider.value, 10);
-        opacityVal.innerText = `${val}%`;
-
-    };
-    opacitySlider.addEventListener('input', handleOpacityChange);
-    opacitySlider.addEventListener('change', () => {
-        chrome.storage.sync.set({ windowOpacity: Number(opacitySlider.value) }, storageFailed);
-    });
-}
-
 function storageFailed() {
     const error = chrome.runtime.lastError;
     if (!error) return false;
@@ -42,12 +30,12 @@ function storageFailed() {
     return true;
 }
 
-saveBtn.disabled = true;
+controls.forEach(control => control.disabled = true);
 chrome.storage.sync.get(
     ['geminiApiKey', 'geminiApiKeys', 'groqApiKey', 'providerMode', 'theme', 'assistantEnabled', 'bypassEnabled', 'isEnabled', 'windowOpacity'],
     (data) => {
         if (storageFailed()) return;
-        saveBtn.disabled = false;
+        controls.forEach(control => control.disabled = false);
         const keys = Array.isArray(data.geminiApiKeys) ? data.geminiApiKeys : [];
         apiKeyInput1.value = keys[0] || data.geminiApiKey || '';
         apiKeyInput2.value = keys[1] || '';
@@ -72,59 +60,67 @@ chrome.storage.sync.get(
     }
 );
 
+const keyInputs = [apiKeyInput1, apiKeyInput2, apiKeyInput3];
+let pending = {};
+let timer;
+let revision = 0;
+
+function flush() {
+    clearTimeout(timer);
+    if (!Object.keys(pending).length) return;
+    const changes = pending;
+    pending = {};
+    const version = revision;
+    chrome.storage.sync.set(changes, () => {
+        if (storageFailed() || version !== revision) return;
+        const mode = providerModeSelect.value;
+        const gemini = keyInputs.some(input => input.value.trim());
+        const groq = groqApiKeyInput.value.trim();
+        const warning = !assistantCheckbox.checked ? '' :
+            mode === 'groq-only' && !groq ? 'Укажите ключ Groq' :
+            mode === 'gemini-only' && !gemini ? 'Укажите ключ Gemini' :
+            !gemini && !groq ? 'Укажите ключ Gemini или Groq' : '';
+        statusDiv.style.color = warning ? '#d97706' : '#34a853';
+        statusDiv.innerText = warning || 'Сохранено';
+    });
+}
+
+function save(changes, delay = 0) {
+    revision++;
+    Object.assign(pending, changes);
+    clearTimeout(timer);
+    statusDiv.innerText = 'Сохранение…';
+    if (delay) timer = setTimeout(flush, delay);
+    else flush();
+}
+
 themeToggleBtn.addEventListener('click', () => {
-    const isCurrentLight = document.documentElement.classList.contains('light');
-    const newTheme = isCurrentLight ? 'dark' : 'light';
-    chrome.storage.sync.set({ theme: newTheme }, () => {
-        if (storageFailed()) return;
-        updateThemeUI(newTheme === 'light');
-    });
+    const light = !document.documentElement.classList.contains('light');
+    updateThemeUI(light);
+    save({ theme: light ? 'light' : 'dark' });
 });
-
-saveBtn.addEventListener('click', () => {
-    const k1 = apiKeyInput1.value.trim();
-    const k2 = apiKeyInput2.value.trim();
-    const k3 = apiKeyInput3.value.trim();
-    const groqKey = groqApiKeyInput.value.trim();
-    const providerMode = providerModeSelect ? providerModeSelect.value : 'auto-hybrid';
-
-    const assistantEnabled = assistantCheckbox.checked;
-    const bypassEnabled = bypassCheckbox.checked;
-    const windowOpacity = opacitySlider ? parseInt(opacitySlider.value, 10) : 1;
-
-    const validGeminiKeys = [k1, k2, k3].filter((k, idx, arr) => k && arr.indexOf(k) === idx);
-
-    if (assistantEnabled) {
-        const missing = providerMode === 'groq-only' ? !groqKey :
-            providerMode === 'gemini-only' ? !validGeminiKeys.length :
-            !groqKey && !validGeminiKeys.length;
-        if (missing) {
-            statusDiv.style.color = '#ef4444';
-            statusDiv.innerText = providerMode === 'groq-only' ? 'Укажите ключ Groq' :
-                providerMode === 'gemini-only' ? 'Укажите ключ Gemini' : 'Укажите ключ Gemini или Groq';
-            return;
-        }
-    }
-    saveBtn.disabled = true;
-    chrome.storage.sync.set({
-        geminiApiKey: validGeminiKeys[0] || '',
-        geminiApiKeys: validGeminiKeys,
-        groqApiKey: groqKey,
-        providerMode: providerMode,
-        assistantEnabled: assistantEnabled,
-        bypassEnabled: bypassEnabled,
-        isEnabled: bypassEnabled,
-        windowOpacity: windowOpacity
-    }, () => {
-        if (storageFailed()) {
-            saveBtn.disabled = false;
-            return;
-        }
-        statusDiv.style.color = '#34a853';
-        statusDiv.innerText = 'Настройки сохранены!';
-        setTimeout(() => {
-            statusDiv.innerText = '';
-            window.close();
-        }, 700);
-    });
+assistantCheckbox.addEventListener('change', () => save({ assistantEnabled: assistantCheckbox.checked }));
+bypassCheckbox.addEventListener('change', () => save({
+    bypassEnabled: bypassCheckbox.checked,
+    isEnabled: bypassCheckbox.checked,
+    assistantEnabled: assistantCheckbox.checked
+}));
+providerModeSelect.addEventListener('change', () => save({ providerMode: providerModeSelect.value }));
+opacitySlider.addEventListener('input', () => {
+    opacityVal.innerText = opacitySlider.value + '%';
+    save({ windowOpacity: Number(opacitySlider.value) }, 250);
 });
+opacitySlider.addEventListener('change', flush);
+
+for (const input of keyInputs) {
+    input.addEventListener('input', () => {
+        const keys = [...new Set(keyInputs.map(field => field.value.trim()).filter(Boolean))];
+        save({ geminiApiKey: keys[0] || '', geminiApiKeys: keys }, 400);
+    });
+}
+groqApiKeyInput.addEventListener('input', () => save({ groqApiKey: groqApiKeyInput.value.trim() }, 400));
+for (const input of [...keyInputs, groqApiKeyInput]) input.addEventListener('change', flush);
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flush();
+});
+window.addEventListener('pagehide', flush);
