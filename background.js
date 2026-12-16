@@ -251,6 +251,10 @@ async function executeGroqCall(modelId, groqApiKey, prompt, imageBase64) {
 }
 
 // ==================== ЗАПУСК ЦЕПОЧКИ GEMINI ====================
+// Ключ, поймавший лимит (429), пропускаем на 60 секунд. Живёт только в памяти фонового скрипта.
+const GEMINI_KEY_COOLDOWN_MS = 60000;
+const geminiKeyCooldown = new Map(); // ключ -> время (ms), до которого ключ пропускаем
+
 async function runGeminiChain(apiKeys, prompt, image) {
     const isImage = !!image;
     const invalidKeys = new Set();
@@ -263,6 +267,7 @@ async function runGeminiChain(apiKeys, prompt, image) {
         for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
             if (invalidKeys.has(kIdx)) continue;
             const currentKey = apiKeys[kIdx];
+            if ((geminiKeyCooldown.get(currentKey) || 0) > Date.now()) continue;
 
             try {
                 console.log(`[Gemini] Пробуем ${currentModel} (Ключ #${kIdx + 1})`);
@@ -289,6 +294,9 @@ async function runGeminiChain(apiKeys, prompt, image) {
                 console.warn(`[Gemini] Ошибка ${currentModel} K${kIdx + 1}:`, err.status, err.message);
                 if (err.status === 401) {
                     invalidKeys.add(kIdx);
+                }
+                if (err.status === 429) {
+                    geminiKeyCooldown.set(currentKey, Date.now() + GEMINI_KEY_COOLDOWN_MS);
                 }
             }
         }

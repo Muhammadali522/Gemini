@@ -1,6 +1,7 @@
 const themeToggleBtn = document.getElementById('theme-toggle');
 const assistantCheckbox = document.getElementById('assistant-active');
 const bypassCheckbox = document.getElementById('bypass-active');
+const unlockCopyCheckbox = document.getElementById('unlock-copy');
 const opacitySlider = document.getElementById('opacity-slider');
 const opacityVal = document.getElementById('opacity-val');
 const providerModeSelect = document.getElementById('provider-mode');
@@ -32,7 +33,7 @@ function storageFailed() {
 
 controls.forEach(control => control.disabled = true);
 chrome.storage.sync.get(
-    ['geminiApiKey', 'geminiApiKeys', 'groqApiKey', 'providerMode', 'theme', 'assistantEnabled', 'bypassEnabled', 'isEnabled', 'windowOpacity'],
+    ['geminiApiKey', 'geminiApiKeys', 'groqApiKey', 'providerMode', 'theme', 'assistantEnabled', 'bypassEnabled', 'isEnabled', 'windowOpacity', 'unlockCopy'],
     (data) => {
         if (storageFailed()) return;
         controls.forEach(control => control.disabled = false);
@@ -48,6 +49,7 @@ chrome.storage.sync.get(
 
         assistantCheckbox.checked = data.assistantEnabled !== undefined ? data.assistantEnabled : (data.isEnabled !== false);
         bypassCheckbox.checked = data.bypassEnabled !== undefined ? data.bypassEnabled : (data.isEnabled !== false);
+        unlockCopyCheckbox.checked = data.unlockCopy === true;
 
         const savedOpacity = data.windowOpacity !== undefined ? data.windowOpacity : 1;
         if (opacitySlider && opacityVal) {
@@ -105,6 +107,7 @@ bypassCheckbox.addEventListener('change', () => save({
     isEnabled: bypassCheckbox.checked,
     assistantEnabled: assistantCheckbox.checked
 }));
+unlockCopyCheckbox.addEventListener('change', () => save({ unlockCopy: unlockCopyCheckbox.checked }));
 providerModeSelect.addEventListener('change', () => save({ providerMode: providerModeSelect.value }));
 opacitySlider.addEventListener('input', () => {
     opacityVal.innerText = opacitySlider.value + '%';
