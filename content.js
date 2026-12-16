@@ -1172,6 +1172,8 @@ document.addEventListener('mouseup', (e) => {
                     ev.preventDefault();
                     ev.stopPropagation();
                     createResponsePopup(selectedText, rect, surroundingText, true);
+                    // Текст уже передан в попап, снимаем выделение, чтобы сайт и страница его не видели
+                    window.getSelection()?.removeAllRanges();
                 };
 
                 currentButton.onpointerdown = openHandler;
